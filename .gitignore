@@ -1,0 +1,18 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+*.db
+# Frontend dependencies and build files
+node_modules/
+dist/
+.vite/
+
+# Environment files
+.env.*
+!.env.example
+
+# Python testing and logs
+.pytest_cache/
+.coverage
+*.log
