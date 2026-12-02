@@ -18,6 +18,7 @@ from app.utils.input_security import validate_waste_input
 from app.workflows.classification_workflow import run_classification_workflow
 from app.ai.image_classifier import classify_waste_image
 
+
 router = APIRouter(prefix="/ai", tags=["AI Classification"])
 logger = logging.getLogger(__name__)
 
@@ -27,16 +28,29 @@ class WasteClassificationRequest(BaseModel):
     provider: Literal["all", "gemini", "groq", "openrouter"] = "all"
 
 
-def check_budget(db: Session) -> None:
+def check_budget(
+    db: Session,
+    estimated_request_cost: float = 0.0
+) -> None:
     """Check the monthly AI budget before making an AI request."""
 
-    budget = check_monthly_budget(db)
+    budget = check_monthly_budget(
+        db,
+        estimated_request_cost=estimated_request_cost
+    )
 
     if not budget.get("allowed", False):
+        create_audit_log(
+            db=db,
+            entity_type="AI",
+            action="AI_BUDGET_EXCEEDED",
+            details="AI request blocked because the monthly budget was exceeded.",
+        )
+
         raise HTTPException(
             status_code=429,
             detail={
-                "message": "Monthly AI budget limit reached.",
+                "message": "Monthly AI budget exceeded.",
                 "budget": budget,
             },
         )
@@ -104,7 +118,7 @@ def classify_waste(
     try:
         safe_description = validate_waste_input(request.description)
 
-        check_budget(db)
+        check_budget(db, estimated_request_cost=0.0)
 
         usage_metadata = {}
 

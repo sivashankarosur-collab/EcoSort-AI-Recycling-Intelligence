@@ -6,19 +6,12 @@ from app.ai.verifier import verify_classifications
 from app.services.recycling_rules import apply_recycling_rules
 
 
-PROVIDERS = {
-    "Gemini": classify_waste,
-    "Groq": classify_waste_with_groq,
-    "OpenRouter": classify_waste_with_openrouter,
-}
-
-
 def run_classification_workflow(
     user_input: str,
     usage_collector: dict | None = None,
     selected_provider: str = "all"
 ) -> dict:
-    """Classify waste using one selected provider or all three providers."""
+    """Classify waste using selected AI providers."""
 
     if not user_input or not user_input.strip():
         raise ValueError("Waste description cannot be empty")
@@ -28,7 +21,12 @@ def run_classification_workflow(
     if usage_collector is None:
         usage_collector = {}
 
-    selected = selected_provider.strip().lower()
+    # Resolve providers at runtime so test mocks work correctly.
+    providers = {
+        "Gemini": classify_waste,
+        "Groq": classify_waste_with_groq,
+        "OpenRouter": classify_waste_with_openrouter,
+    }
 
     provider_names = {
         "gemini": "Gemini",
@@ -36,13 +34,15 @@ def run_classification_workflow(
         "openrouter": "OpenRouter",
     }
 
+    selected = selected_provider.strip().lower()
+
     if selected != "all" and selected not in provider_names:
         raise ValueError(
             "Invalid provider. Select Gemini, Groq, OpenRouter or all."
         )
 
     selected_names = (
-        list(PROVIDERS.keys())
+        list(providers.keys())
         if selected == "all"
         else [provider_names[selected]]
     )
@@ -56,7 +56,7 @@ def run_classification_workflow(
 
     for provider in selected_names:
         try:
-            results[provider] = PROVIDERS[provider](
+            results[provider] = providers[provider](
                 cleaned_input,
                 usage_collector=usage_collector
             )
@@ -69,8 +69,12 @@ def run_classification_workflow(
     ]
 
     if not successful_results:
+        if selected == "all":
+            raise RuntimeError(
+                f"All AI providers failed. Errors: {errors}"
+            )
         raise RuntimeError(
-            f"Selected AI provider(s) failed. Errors: {errors}"
+            f"Selected AI provider failed. Errors: {errors}"
         )
 
     verification_result = verify_classifications(
@@ -79,19 +83,29 @@ def run_classification_workflow(
         openrouter_result=results["OpenRouter"]
     )
 
-    # A single selected provider supplies the classification.
-    if len(successful_results) == 1:
-        final_classification = successful_results[0]
-    elif verification_result["verification_status"] == "verified":
-        final_classification = successful_results[0]
-    else:
-        final_classification = None
+    # Check whether successful providers disagree on important fields.
+    comparison_fields = ("category", "recyclable", "hazardous")
 
-    if final_classification is not None:
-        final_classification = apply_recycling_rules(
-            final_classification
-        )
+    disagreements = {
+        field: list(dict.fromkeys(
+            result.get(field)
+            for result in successful_results
+        ))
+        for field in comparison_fields
+        if len({
+            result.get(field)
+            for result in successful_results
+        }) > 1
+    }
 
+    if disagreements:
+        verification_result["verification_status"] = "needs_review"
+        verification_result["verified"] = False
+
+        if "disagreements" in verification_result:
+            verification_result["disagreements"] = disagreements
+
+    # Identify independent hazardous-waste detections.
     hazardous_providers = [
         provider
         for provider, result in results.items()
@@ -100,13 +114,12 @@ def run_classification_workflow(
 
     safety_override = None
 
-    if (
-        verification_result["verification_status"] == "needs_review"
-        and len(hazardous_providers) >= 2
-    ):
+    if len(hazardous_providers) >= 2:
+        verification_result["verification_status"] = "needs_review"
+        verification_result["verified"] = False
+
         hazardous_result = next(
-            result
-            for result in successful_results
+            result for result in successful_results
             if result.get("hazardous") is True
         )
 
@@ -116,18 +129,39 @@ def run_classification_workflow(
             "activated": True,
             "reason": (
                 "At least two AI providers independently identified "
-                "the waste as hazardous. Classification still requires review."
+                "the waste as hazardous. Manual safety review is required."
             ),
             "providers_agreeing": hazardous_providers,
             "recommended_action": safe_result["recommended_action"],
             "handling_instructions": safe_result["handling_instructions"],
-            "business_rule_warnings": safe_result["business_rule_warnings"]
+            "business_rule_warnings": safe_result.get(
+                "business_rule_warnings", []
+            )
         }
+
+    # Determine whether a final classification can be returned.
+    if safety_override is not None:
+        final_classification = None
+
+    elif len(successful_results) == 1:
+        final_classification = successful_results[0]
+
+    elif verification_result["verification_status"] == "verified":
+        final_classification = successful_results[0]
+
+    else:
+        final_classification = None
+
+    if final_classification is not None:
+        final_classification = apply_recycling_rules(
+            final_classification
+        )
 
     return {
         "user_input": cleaned_input,
         "selected_provider": (
-            "All Models" if selected == "all"
+            "All Models"
+            if selected == "all"
             else provider_names[selected]
         ),
         "verification": verification_result,

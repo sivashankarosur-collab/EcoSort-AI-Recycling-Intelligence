@@ -2,8 +2,9 @@
 import { useState, useEffect } from 'react'
 import './App.css'
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'
-
+// const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'
+const API_BASE_URL =
+  import.meta.env.VITE_API_BASE_URL || 'https://ecosort-ai-recycling-intelligence.onrender.com'
 const navigation = [
   { section: 'WORKSPACE', items: [
     { id: 'Overview', icon: '◫', label: 'Overview' },
